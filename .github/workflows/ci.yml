@@ -1,0 +1,26 @@
+name: Privacy gateway CI
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: HTTP smoke test
+        run: |
+          python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 >server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat server.log' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then break; fi
+            sleep 1
+          done
+          curl -fsS -H 'Content-Type: application/json' -d @examples/request.json http://127.0.0.1:8000/api/inspect >response.json
+          python -c 'import json; d=json.load(open("response.json")); assert d["sanitized_text"]=="Contact [EMAIL_001] about [ACCOUNT_001]" or d["sanitized_text"]=="Contact [EMAIL_001] about account: [ACCOUNT_001]"; assert not d["audit"]["provider_called"]'
